@@ -9,12 +9,12 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
+This template baseline adds two unsigned 8-bit inputs. Drive operand A on `ui[7:0]` and operand B on `uio[7:0]`. Read the low eight bits of the sum on `uo[7:0]`. The output wraps modulo 256 and updates combinationally.
 
 ## How to test
 
-Explain how to use your project
+Select the project and configure the bidirectional pins as inputs to the chip. Drive A = 20 and B = 30, then read 50 on the dedicated outputs. To check wraparound, drive A = 200 and B = 100 and read 44. The existing cocotb test checks the first case.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+A compatible Tiny Tapeout carrier or demo board can drive the inputs and read the outputs.
