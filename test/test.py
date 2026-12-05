@@ -5,6 +5,27 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
+from dac_reference_checks import (
+    check_analog_reference,
+    check_modulator_reference,
+    check_selector_reference,
+)
+
+
+@cocotb.test()
+async def test_reference_modulator(dut):
+    check_modulator_reference()
+
+
+@cocotb.test()
+async def test_reference_selector(dut):
+    check_selector_reference()
+
+
+@cocotb.test()
+async def test_reference_analog(dut):
+    check_analog_reference()
+
 
 @cocotb.test()
 async def test_project(dut):
