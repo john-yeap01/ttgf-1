@@ -47,3 +47,35 @@ module dac_modulator (
   end
 
 endmodule
+
+module dac_elements (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire [3:0] count,
+    input  wire       dwa,
+    output reg  [7:0] elements
+);
+
+  reg [2:0] pointer;
+  wire [2:0] start = dwa ? pointer : 3'd0;
+  wire [7:0] fixed_mask = {
+    count > 4'd7, count > 4'd6, count > 4'd5, count > 4'd4,
+    count > 4'd3, count > 4'd2, count > 4'd1, count > 4'd0
+  };
+
+  wire [7:0] rotate_one = start[0] ? {fixed_mask[6:0], fixed_mask[7]} : fixed_mask;
+  wire [7:0] rotate_two = start[1] ? {rotate_one[5:0], rotate_one[7:6]} : rotate_one;
+  wire [7:0] rotated = start[2] ? {rotate_two[3:0], rotate_two[7:4]} : rotate_two;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      pointer <= 3'd0;
+      elements <= 8'd0;
+    end else begin
+      // The three-bit sum wraps modulo eight, including when count is eight.
+      pointer <= dwa ? pointer + count[2:0] : 3'd0;
+      elements <= rotated;
+    end
+  end
+
+endmodule

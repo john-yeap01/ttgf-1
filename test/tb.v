@@ -56,6 +56,18 @@ module tb ();
       .code(mod_code),
       .count(mod_count)
   );
+
+  reg [3:0] element_count;
+  reg element_dwa;
+  wire [7:0] element_mask;
+
+  dac_elements selector (
+      .clk(clk),
+      .rst_n(rst_n),
+      .count(element_count),
+      .dwa(element_dwa),
+      .elements(element_mask)
+  );
 `endif
 
 endmodule

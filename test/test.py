@@ -7,7 +7,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
 
-from dac_reference import modulator_step
+from dac_reference import modulator_step, select_elements
 from dac_reference_checks import (
     check_analog_reference,
     check_modulator_reference,
@@ -32,13 +32,17 @@ async def test_reference_analog(dut):
     check_analog_reference()
 
 
-async def clock_modulator(dut, code, reset_n=1):
+async def clock_cycle(dut, reset_n):
     dut.clk.value = 0
     dut.rst_n.value = reset_n
-    dut.mod_code.value = code
     await Timer(500, unit="ns")
     dut.clk.value = 1
     await Timer(500, unit="ns")
+
+
+async def clock_modulator(dut, code, reset_n=1):
+    dut.mod_code.value = code
+    await clock_cycle(dut, reset_n)
     return int(dut.mod_count.value)
 
 
@@ -81,6 +85,62 @@ async def test_modulator_changes_and_reset(dut):
         code_total += code
         count_total += actual
         assert code_total - 512 * count_total == remainder, cycle
+
+
+async def clock_selector(dut, count, dwa, reset_n=1):
+    dut.element_count.value = count
+    dut.element_dwa.value = int(dwa)
+    await clock_cycle(dut, reset_n)
+    return int(dut.element_mask.value)
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_selector_all_counts_and_pointers(dut):
+    for dwa in (False, True):
+        for start in range(8):
+            for count in range(9):
+                assert await clock_selector(dut, 0, True, reset_n=0) == 0
+                # Reach each starting pointer using a normal conversion edge.
+                assert await clock_selector(dut, start, True) == (1 << start) - 1
+
+                actual = await clock_selector(dut, count, dwa)
+                expected, next_pointer = select_elements(count, start, dwa)
+                assert actual == expected, (dwa, start, count, actual, expected)
+                assert actual.bit_count() == count
+
+                # A one-element request exposes the updated pointer at the output.
+                assert await clock_selector(dut, 1, True) == 1 << next_pointer
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_selector_balance_and_reset(dut):
+    assert await clock_selector(dut, 0, True, reset_n=0) == 0
+    rng = Random(3)
+    uses = [0] * 8
+    pointer = 0
+    for cycle in range(4096):
+        count = rng.randrange(9)
+        actual = await clock_selector(dut, count, True)
+        expected, pointer = select_elements(count, pointer, dwa=True)
+        assert actual == expected, (cycle, count, actual, expected)
+        for index in range(8):
+            uses[index] += (actual >> index) & 1
+        assert max(uses) - min(uses) <= 1, (cycle, uses)
+
+    assert await clock_selector(dut, 0, True, reset_n=0) == 0
+    assert await clock_selector(dut, 6, True) == 0x3F
+    assert await clock_selector(dut, 4, True) == 0xC3
+
+    # Data and mode changes cannot alter the registered output between edges.
+    dut.element_count.value = 8
+    dut.element_dwa.value = 0
+    await Timer(100, unit="ns")
+    assert int(dut.element_mask.value) == 0xC3
+    dut.rst_n.value = 0
+    await Timer(100, unit="ns")
+    assert int(dut.element_mask.value) == 0xC3
+    assert await clock_selector(dut, 8, True, reset_n=0) == 0
+    assert await clock_selector(dut, 1, True) == 1
 
 
 @cocotb.test()
