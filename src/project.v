@@ -79,3 +79,39 @@ module dac_elements (
   end
 
 endmodule
+
+module dac_core (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire [11:0] code,
+    input  wire        dwa,
+    output wire [7:0]  elements
+);
+
+  wire [3:0] count;
+  reg count_dwa;
+
+  // The selector consumes the previous count and its matching mode.
+  always @(posedge clk) begin
+    if (!rst_n)
+      count_dwa <= 1'b1;
+    else
+      count_dwa <= dwa;
+  end
+
+  dac_modulator modulator (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(code),
+      .count(count)
+  );
+
+  dac_elements selector (
+      .clk(clk),
+      .rst_n(rst_n),
+      .count(count),
+      .dwa(count_dwa),
+      .elements(elements)
+  );
+
+endmodule

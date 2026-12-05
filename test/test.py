@@ -1,13 +1,20 @@
 # SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
+from math import isclose
 from os import getenv
 from random import Random
+from statistics import fmean
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
 
-from dac_reference import modulator_step, select_elements
+from dac_reference import (
+    filter_masks,
+    modulator_step,
+    resistor_node_voltage,
+    select_elements,
+)
 from dac_reference_checks import (
     check_analog_reference,
     check_modulator_reference,
@@ -15,6 +22,11 @@ from dac_reference_checks import (
 )
 
 GATE_LEVEL = getenv("GATES") == "yes"
+CONVERSION_CLOCK_NS = 1_000
+CONVERSION_SAMPLE_TIME = CONVERSION_CLOCK_NS / 1_000_000_000
+BOUNDARY_CODES = (0, 1, 511, 512, 513, 2048, 4094, 4095)
+BALANCE_WINDOW = 4096
+EQUAL_RESISTANCES = (20_000,) * 8
 
 
 @cocotb.test()
@@ -35,9 +47,9 @@ async def test_reference_analog(dut):
 async def clock_cycle(dut, reset_n):
     dut.clk.value = 0
     dut.rst_n.value = reset_n
-    await Timer(500, unit="ns")
+    await Timer(CONVERSION_CLOCK_NS // 2, unit="ns")
     dut.clk.value = 1
-    await Timer(500, unit="ns")
+    await Timer(CONVERSION_CLOCK_NS // 2, unit="ns")
 
 
 async def clock_modulator(dut, code, reset_n=1):
@@ -48,7 +60,7 @@ async def clock_modulator(dut, code, reset_n=1):
 
 @cocotb.test(skip=GATE_LEVEL)
 async def test_modulator_constant_codes(dut):
-    for code in (0, 1, 511, 512, 513, 2048, 4094, 4095):
+    for code in BOUNDARY_CODES:
         assert await clock_modulator(dut, code, reset_n=0) == 0
         total = remainder = 0
         for cycle in range(1, 513):
@@ -141,6 +153,112 @@ async def test_selector_balance_and_reset(dut):
     assert int(dut.element_mask.value) == 0xC3
     assert await clock_selector(dut, 8, True, reset_n=0) == 0
     assert await clock_selector(dut, 1, True) == 1
+
+
+async def clock_core(dut, code, dwa, reset_n=1):
+    dut.core_code.value = code
+    dut.core_dwa.value = int(dwa)
+    await clock_cycle(dut, reset_n)
+    return int(dut.core_mask.value)
+
+
+async def capture_core_window(dut, code, dwa):
+    assert await clock_core(dut, code, dwa, reset_n=0) == 0
+    assert await clock_core(dut, code, dwa) == 0
+    return [await clock_core(dut, code, dwa) for _ in range(BALANCE_WINDOW)]
+
+
+def steady_filter_output(masks, resistances):
+    # Let the ideal filter settle for four full periods before measuring ripple.
+    samples = list(filter_masks(masks * 5, resistances, CONVERSION_SAMPLE_TIME))
+    return samples[-len(masks):]
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_core_pipeline_and_mode_changes(dut):
+    assert await clock_core(dut, 4095, False, reset_n=0) == 0
+    rng = Random(4)
+    commands = [(1024, True), (1536, True), (2048, False), (512, True)]
+    commands.extend((rng.randrange(4096), bool(rng.getrandbits(1))) for _ in range(2048))
+    remainder = pointer = pending_count = 0
+    pending_dwa = True
+
+    for cycle, (code, dwa) in enumerate(commands, start=1):
+        expected, pointer = select_elements(pending_count, pointer, pending_dwa)
+        actual = await clock_core(dut, code, dwa)
+        assert actual == expected, (cycle, code, dwa, actual, expected)
+        pending_count, remainder = modulator_step(code, remainder)
+        pending_dwa = dwa
+
+    assert await clock_core(dut, 4095, False, reset_n=0) == 0
+    assert await clock_core(dut, 2048, True) == 0
+    assert await clock_core(dut, 0, True) == 0x0F
+    assert await clock_core(dut, 0, True) == 0
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_core_dc_and_ripple(dut):
+    for code in BOUNDARY_CODES:
+        rotating = await capture_core_window(dut, code, True)
+        fixed = await capture_core_window(dut, code, False)
+        populations = [mask.bit_count() for mask in rotating]
+        assert populations == [mask.bit_count() for mask in fixed], code
+        for index in range(8):
+            uses = sum((mask >> index) & 1 for mask in rotating)
+            assert uses == code, (code, index, uses)
+
+        filtered = steady_filter_output(rotating, EQUAL_RESISTANCES)
+        expected_voltage = 3.3 * code / 4096
+        assert isclose(fmean(filtered), expected_voltage, rel_tol=0, abs_tol=1e-8), code
+        ripple = max(filtered) - min(filtered)
+        assert ripple < 0.0001, (code, ripple)
+        dut._log.info("Code %d: modeled clock-sampled ripple %.6f mV p-p", code, ripple * 1e3)
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_core_filter_step(dut):
+    settle_clocks = round(0.010 / CONVERSION_SAMPLE_TIME)
+    ideal_lsb = 3.3 / 4096
+    assert await clock_core(dut, 0, True, reset_n=0) == 0
+    startup = [await clock_core(dut, 2048, True) for _ in range(settle_clocks + 1)]
+    step = [
+        await clock_core(dut, 4095, True)
+        for _ in range(settle_clocks + BALANCE_WINDOW + 1)
+    ]
+    assert startup[0] == 0
+    assert startup[1].bit_count() == step[0].bit_count() == 4
+    assert step[1].bit_count() == 7
+
+    filtered = list(filter_masks(startup + step, EQUAL_RESISTANCES, CONVERSION_SAMPLE_TIME))
+    assert abs(filtered[len(startup) - 1] - 1.65) < ideal_lsb
+    target = 3.3 - ideal_lsb
+    step_output = filtered[len(startup) + 1:]
+    last_outside = max(
+        (cycle for cycle, value in enumerate(step_output, 1) if abs(value - target) >= ideal_lsb),
+        default=0,
+    )
+    assert last_outside < settle_clocks, (last_outside, settle_clocks)
+    dut._log.info(
+        "Midscale to code 4095: modeled settling within one ideal LSB at %.3f ms",
+        (last_outside + 1) * CONVERSION_SAMPLE_TIME * 1e3,
+    )
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_core_resistor_mismatch(dut):
+    resistances = (22_000, *EQUAL_RESISTANCES[1:])
+    for dwa, expected in ((False, 1.2137931034482758), (True, 1.2375)):
+        masks = await capture_core_window(dut, 1536, dwa)
+        assert all(mask.bit_count() == 3 for mask in masks)
+        raw_mean = fmean(resistor_node_voltage(mask, resistances) for mask in masks)
+        assert isclose(raw_mean, expected, rel_tol=0, abs_tol=1e-12), (dwa, raw_mean)
+
+        filtered = steady_filter_output(masks, resistances)
+        assert isclose(fmean(filtered), raw_mean, rel_tol=0, abs_tol=1e-8), dwa
+        dut._log.info(
+            "22 kOhm branch at code 1536, DWA %s: raw mean %.9f V, modeled ripple %.6f mV p-p",
+            dwa, raw_mean, (max(filtered) - min(filtered)) * 1e3,
+        )
 
 
 @cocotb.test()

@@ -68,6 +68,18 @@ module tb ();
       .dwa(element_dwa),
       .elements(element_mask)
   );
+
+  reg [11:0] core_code;
+  reg core_dwa;
+  wire [7:0] core_mask;
+
+  dac_core conversion_core (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(core_code),
+      .dwa(core_dwa),
+      .elements(core_mask)
+  );
 `endif
 
 endmodule

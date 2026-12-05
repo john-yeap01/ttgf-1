@@ -51,3 +51,18 @@ def buffered_filter_step(voltage, state, duration, tau_first, tau_second):
         voltage + first * first_decay,
         voltage + second * second_decay + first * coupling,
     )
+
+
+def filter_masks(masks, resistances, sample_time):
+    """Yield the ideal buffered output after each held mask, starting at zero."""
+    capacitance = 220e-9
+    tau_first = capacitance / sum(1 / resistance for resistance in resistances)
+    tau_second = 2_490 * capacitance
+    node_voltages = [resistor_node_voltage(mask, resistances) for mask in range(256)]
+
+    state = (0.0, 0.0)
+    for mask in masks:
+        state = buffered_filter_step(
+            node_voltages[mask], state, sample_time, tau_first, tau_second
+        )
+        yield state[1]
