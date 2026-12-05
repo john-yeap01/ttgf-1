@@ -1,15 +1,20 @@
 # SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
+from os import getenv
+from random import Random
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, Timer
 
+from dac_reference import modulator_step
 from dac_reference_checks import (
     check_analog_reference,
     check_modulator_reference,
     check_selector_reference,
 )
+
+GATE_LEVEL = getenv("GATES") == "yes"
 
 
 @cocotb.test()
@@ -25,6 +30,57 @@ async def test_reference_selector(dut):
 @cocotb.test()
 async def test_reference_analog(dut):
     check_analog_reference()
+
+
+async def clock_modulator(dut, code, reset_n=1):
+    dut.clk.value = 0
+    dut.rst_n.value = reset_n
+    dut.mod_code.value = code
+    await Timer(500, unit="ns")
+    dut.clk.value = 1
+    await Timer(500, unit="ns")
+    return int(dut.mod_count.value)
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_modulator_constant_codes(dut):
+    for code in (0, 1, 511, 512, 513, 2048, 4094, 4095):
+        assert await clock_modulator(dut, code, reset_n=0) == 0
+        total = remainder = 0
+        for cycle in range(1, 513):
+            actual = await clock_modulator(dut, code)
+            expected, remainder = modulator_step(code, remainder)
+            assert actual == expected, (code, cycle, actual, expected)
+            total += actual
+        assert total == code, (code, total)
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_modulator_changes_and_reset(dut):
+    assert await clock_modulator(dut, 4095, reset_n=0) == 0
+    assert await clock_modulator(dut, 4095) == 7
+
+    # Reset and data changes between rising edges leave the output registered.
+    dut.rst_n.value = 0
+    dut.mod_code.value = 1
+    await Timer(100, unit="ns")
+    assert int(dut.mod_count.value) == 7
+    assert await clock_modulator(dut, 1, reset_n=0) == 0
+    assert await clock_modulator(dut, 1) == 0
+
+    # The first code 1 above left remainder 1. Keep it across code changes.
+    rng = Random(2)
+    codes = [511, 1, 4095, 0, 512, 4094]
+    codes.extend(rng.randrange(4096) for _ in range(4096))
+    code_total = remainder = 1
+    count_total = 0
+    for cycle, code in enumerate(codes, start=2):
+        actual = await clock_modulator(dut, code)
+        expected, remainder = modulator_step(code, remainder)
+        assert actual == expected, (cycle, code, actual, expected)
+        code_total += code
+        count_total += actual
+        assert code_total - 512 * count_total == remainder, cycle
 
 
 @cocotb.test()

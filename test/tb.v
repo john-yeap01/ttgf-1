@@ -46,4 +46,16 @@ module tb ();
       .rst_n  (rst_n)     // not reset
   );
 
+`ifndef GL_TEST
+  reg [11:0] mod_code;
+  wire [3:0] mod_count;
+
+  dac_modulator modulator (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(mod_code),
+      .count(mod_count)
+  );
+`endif
+
 endmodule

@@ -25,3 +25,25 @@ module tt_um_example (
   wire _unused = &{ena, clk, rst_n, 1'b0};
 
 endmodule
+
+module dac_modulator (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire [11:0] code,
+    output reg  [3:0]  count
+);
+
+  reg  [8:0] remainder;
+  wire [9:0] fraction_sum = {1'b0, remainder} + {1'b0, code[8:0]};
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      remainder <= 9'd0;
+      count <= 4'd0;
+    end else begin
+      remainder <= fraction_sum[8:0];
+      count <= {1'b0, code[11:9]} + {3'b000, fraction_sum[9]};
+    end
+  end
+
+endmodule
