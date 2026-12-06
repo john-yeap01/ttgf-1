@@ -6,8 +6,7 @@ from random import Random
 from statistics import fmean
 
 import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, Timer
+from cocotb.triggers import Timer
 
 from dac_reference import (
     filter_masks,
@@ -338,35 +337,87 @@ async def test_core_resistor_mismatch(dut):
         )
 
 
-@cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+def drive_project(dut, code, dwa, load, ramp=0):
+    dut.ui_in.value = code & 0xFF
+    dut.uio_in.value = (code >> 8) | (int(load) << 4) | (dwa << 5) | (ramp << 6)
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
 
-    # Reset
-    dut._log.info("Reset")
+async def project_edge(dut, reset_n=1):
+    await clock_cycle(dut, reset_n)
+    assert int(dut.uio_oe.value) == 0
+    assert int(dut.uio_out.value) == 0
+    return int(dut.uo_out.value)
+
+
+async def reset_project(dut):
     dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    dut.rst_n.value = 1
+    drive_project(dut, code=0, dwa=0, load=0)
+    for _ in range(4):
+        assert await project_edge(dut, reset_n=0) == 0
 
-    dut._log.info("Test project behavior")
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+@cocotb.test()
+async def test_project_load_and_mode(dut):
+    await reset_project(dut)
+    drive_project(dut, code=512, dwa=0, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
+    drive_project(dut, code=512, dwa=0, load=1)
+    for _ in range(4):
+        assert await project_edge(dut) == 0
+    drive_project(dut, code=512, dwa=0, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0x01
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+    drive_project(dut, code=1024, dwa=1, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0x01
+    drive_project(dut, code=1024, dwa=1, load=1)
+    for _ in range(4):
+        assert await project_edge(dut) == 0x01
+    drive_project(dut, code=1024, dwa=1, load=0)
+    for expected in (0x03, 0x0C, 0x30, 0xC0):
+        assert await project_edge(dut) == expected
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+    drive_project(dut, code=512, dwa=0, load=0)
+    for expected in (0x03, 0x0C, 0x30, 0xC0, 0x03):
+        assert await project_edge(dut) == expected
+    drive_project(dut, code=512, dwa=0, load=1)
+    for expected in (0x0C, 0x30, 0xC0, 0x03):
+        assert await project_edge(dut) == expected
+    drive_project(dut, code=512, dwa=0, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0x01
+    assert await project_edge(dut, reset_n=0) == 0
+
+
+@cocotb.test()
+async def test_project_full_scale(dut):
+    await reset_project(dut)
+    drive_project(dut, code=4095, dwa=0, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0
+    drive_project(dut, code=4095, dwa=0, load=1)
+    for _ in range(4):
+        assert await project_edge(dut) == 0
+    drive_project(dut, code=4095, dwa=0, load=0)
+    assert await project_edge(dut) == 0x7F
+    for _ in range(511):
+        assert await project_edge(dut) == 0xFF
+    assert await project_edge(dut) == 0x7F
+
+
+@cocotb.test()
+async def test_project_repeated_load_preserves_conversion_state(dut):
+    await reset_project(dut)
+    drive_project(dut, code=1, dwa=1, load=0)
+    for _ in range(4):
+        assert await project_edge(dut) == 0
+
+    # The first code-1 mask pulse arrives 515 clocks after LOAD's first sample.
+    # The second pulse uses the next element, despite repeated LOAD commands.
+    expected_pulses = {515: 0x01, 1027: 0x02}
+    for cycle in range(1028):
+        drive_project(dut, code=1, dwa=1, load=cycle % 128 < 4)
+        assert await project_edge(dut) == expected_pulses.get(cycle, 0), cycle

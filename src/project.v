@@ -5,7 +5,7 @@
 
 `default_nettype none
 
-module tt_um_example (
+module tt_um_johnyeap_dac8 (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
     input  wire [7:0] uio_in,   // IOs: Input path
@@ -16,13 +16,33 @@ module tt_um_example (
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  // All output pins must be assigned. If not used, assign to 0.
-  assign uo_out  = ui_in + uio_in;  // Example: ou_out is the sum of ui_in and uio_in
-  assign uio_out = 0;
-  assign uio_oe  = 0;
+  wire [11:0] code;
+  wire dwa;
+  wire ramp;
 
-  // List all unused inputs to prevent warnings
-  wire _unused = &{ena, clk, rst_n, 1'b0};
+  dac_input input_capture (
+      .clk(clk),
+      .rst_n(rst_n),
+      .load(uio_in[4]),
+      .bus_code({uio_in[3:0], ui_in}),
+      .bus_dwa(uio_in[5]),
+      .bus_ramp(uio_in[6]),
+      .code(code),
+      .dwa(dwa),
+      .ramp(ramp)
+  );
+
+  dac_core conversion_core (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(code),
+      .dwa(dwa),
+      .elements(uo_out)
+  );
+
+  assign uio_out = 8'd0;
+  assign uio_oe  = 8'd0;
+  wire _unused = &{ena, ramp, uio_in[7], 1'b0};
 
 endmodule
 
