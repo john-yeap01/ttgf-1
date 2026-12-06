@@ -7,8 +7,8 @@ from statistics import fmean
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.simtime import get_sim_steps, get_sim_time
-from cocotb.triggers import FallingEdge, ReadOnly, Timer, ValueChange, with_timeout
+from cocotb.simtime import get_sim_time
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer, ValueChange, with_timeout
 
 from dac_reference import (
     buffered_filter_step,
@@ -433,18 +433,20 @@ async def test_ramp_full_period_and_reset(dut):
     assert int(dut.ramp_code.value) == 0
 
     clock = Clock(dut.clk, CONVERSION_CLOCK_NS, unit="ns")
-    period_steps = get_sim_steps(CONVERSION_CLOCK_NS, unit="ns")
-    start = get_sim_time()
     dut.rst_n.value = 1
     clock.start(start_high=False)
+    await RisingEdge(dut.clk)
+    first_edge = get_sim_time()
+    await RisingEdge(dut.clk)
+    period_steps = get_sim_time() - first_edge
 
     transition_timeout = (RAMP_CODE_CLOCKS + 1) * CONVERSION_CLOCK_NS
     for increment in range(1, 4097):
         await with_timeout(ValueChange(dut.ramp_code), transition_timeout, "ns")
         await ReadOnly()
         assert int(dut.ramp_code.value) == increment % 4096
-        elapsed = get_sim_time() - start
-        assert elapsed == increment * RAMP_CODE_CLOCKS * period_steps - period_steps // 2
+        elapsed = get_sim_time() - first_edge
+        assert elapsed == (increment * RAMP_CODE_CLOCKS - 1) * period_steps
 
     await FallingEdge(dut.clk)
     clock.stop()
