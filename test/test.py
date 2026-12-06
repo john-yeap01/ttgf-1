@@ -52,6 +52,83 @@ async def clock_cycle(dut, reset_n):
     await Timer(CONVERSION_CLOCK_NS // 2, unit="ns")
 
 
+def drive_capture_bus(dut, command):
+    code, dwa, ramp = command
+    dut.capture_bus_code.value = code
+    dut.capture_bus_dwa.value = dwa
+    dut.capture_bus_ramp.value = ramp
+
+
+def captured_command(dut):
+    return tuple(int(signal.value) for signal in (dut.capture_code, dut.capture_dwa, dut.capture_ramp))
+
+
+async def capture_edge(dut, reset_n=1):
+    await clock_cycle(dut, reset_n)
+    return captured_command(dut)
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_load_parallel_capture(dut):
+    reset_command = (0, 1, 0)
+    dut.capture_load.value = 0
+    drive_capture_bus(dut, (4095, 0, 1))
+    assert await capture_edge(dut, reset_n=0) == reset_command
+
+    previous = reset_command
+    for bit in range(12):
+        command = (1 << bit, (bit >> 1) & 1, bit & 1)
+        drive_capture_bus(dut, command)
+        for _ in range(4):
+            assert await capture_edge(dut) == previous
+
+        # Move the LOAD transition within the low half of the conversion clock.
+        offset = (25, 250, 475)[bit % 3]
+        dut.clk.value = 0
+        await Timer(offset, unit="ns")
+        dut.capture_load.value = 1
+        await Timer(CONVERSION_CLOCK_NS // 2 - offset, unit="ns")
+        dut.clk.value = 1
+        await Timer(CONVERSION_CLOCK_NS // 2, unit="ns")
+        assert captured_command(dut) == previous
+        assert await capture_edge(dut) == previous
+        assert await capture_edge(dut) == command
+        assert await capture_edge(dut) == command
+
+        dut.capture_load.value = 0
+        for _ in range(4):
+            assert await capture_edge(dut) == command
+        previous = command
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_load_held_high_and_reset(dut):
+    reset_command = (0, 1, 0)
+    first_command = (0xA53, 0, 1)
+    next_command = (0x5AC, 1, 0)
+    dut.capture_load.value = 1
+    drive_capture_bus(dut, first_command)
+    for _ in range(4):
+        assert await capture_edge(dut, reset_n=0) == reset_command
+    assert await capture_edge(dut) == reset_command
+    assert await capture_edge(dut) == reset_command
+    assert await capture_edge(dut) == first_command
+    assert await capture_edge(dut) == first_command
+
+    # Deliberately change the bus after capture with LOAD still high.
+    drive_capture_bus(dut, next_command)
+    for _ in range(8):
+        assert await capture_edge(dut) == first_command
+
+    dut.rst_n.value = 0
+    await Timer(100, unit="ns")
+    assert captured_command(dut) == first_command
+    assert await capture_edge(dut, reset_n=0) == reset_command
+    assert await capture_edge(dut) == reset_command
+    assert await capture_edge(dut) == reset_command
+    assert await capture_edge(dut) == next_command
+
+
 async def clock_modulator(dut, code, reset_n=1):
     dut.mod_code.value = code
     await clock_cycle(dut, reset_n)

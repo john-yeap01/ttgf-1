@@ -47,6 +47,23 @@ module tb ();
   );
 
 `ifndef GL_TEST
+  reg capture_load, capture_bus_dwa, capture_bus_ramp;
+  reg [11:0] capture_bus_code;
+  wire capture_dwa, capture_ramp;
+  wire [11:0] capture_code;
+
+  dac_input input_capture (
+      .clk(clk),
+      .rst_n(rst_n),
+      .load(capture_load),
+      .bus_code(capture_bus_code),
+      .bus_dwa(capture_bus_dwa),
+      .bus_ramp(capture_bus_ramp),
+      .code(capture_code),
+      .dwa(capture_dwa),
+      .ramp(capture_ramp)
+  );
+
   reg [11:0] mod_code;
   wire [3:0] mod_count;
 

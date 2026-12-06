@@ -26,6 +26,45 @@ module tt_um_example (
 
 endmodule
 
+module dac_input (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        load,
+    input  wire [11:0] bus_code,
+    input  wire        bus_dwa,
+    input  wire        bus_ramp,
+    output reg  [11:0] code,
+    output reg         dwa,
+    output reg         ramp
+);
+
+  (* ASYNC_REG = "TRUE" *) reg load_meta, load_sync;
+  reg load_previous;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      load_meta <= 1'b0;
+      load_sync <= 1'b0;
+      load_previous <= 1'b0;
+      code <= 12'd0;
+      dwa <= 1'b1;
+      ramp <= 1'b0;
+    end else begin
+      load_meta <= load;
+      load_sync <= load_meta;
+      load_previous <= load_sync;
+
+      // The controller holds the parallel bus stable around the LOAD pulse.
+      if (load_sync && !load_previous) begin
+        code <= bus_code;
+        dwa <= bus_dwa;
+        ramp <= bus_ramp;
+      end
+    end
+  end
+
+endmodule
+
 module dac_modulator (
     input  wire        clk,
     input  wire        rst_n,
