@@ -6,9 +6,12 @@ from random import Random
 from statistics import fmean
 
 import cocotb
-from cocotb.triggers import Timer
+from cocotb.clock import Clock
+from cocotb.simtime import get_sim_steps, get_sim_time
+from cocotb.triggers import FallingEdge, ReadOnly, Timer, ValueChange, with_timeout
 
 from dac_reference import (
+    buffered_filter_step,
     filter_masks,
     modulator_step,
     resistor_node_voltage,
@@ -26,6 +29,7 @@ CONVERSION_SAMPLE_TIME = CONVERSION_CLOCK_NS / 1_000_000_000
 BOUNDARY_CODES = (0, 1, 511, 512, 513, 2048, 4094, 4095)
 BALANCE_WINDOW = 4096
 EQUAL_RESISTANCES = (20_000,) * 8
+RAMP_CODE_CLOCKS = 256
 
 
 @cocotb.test()
@@ -421,3 +425,107 @@ async def test_project_repeated_load_preserves_conversion_state(dut):
     for cycle in range(1028):
         drive_project(dut, code=1, dwa=1, load=cycle % 128 < 4)
         assert await project_edge(dut) == expected_pulses.get(cycle, 0), cycle
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_ramp_full_period_and_reset(dut):
+    await clock_cycle(dut, reset_n=0)
+    assert int(dut.ramp_code.value) == 0
+
+    clock = Clock(dut.clk, CONVERSION_CLOCK_NS, unit="ns")
+    period_steps = get_sim_steps(CONVERSION_CLOCK_NS, unit="ns")
+    start = get_sim_time()
+    dut.rst_n.value = 1
+    clock.start(start_high=False)
+
+    transition_timeout = (RAMP_CODE_CLOCKS + 1) * CONVERSION_CLOCK_NS
+    for increment in range(1, 4097):
+        await with_timeout(ValueChange(dut.ramp_code), transition_timeout, "ns")
+        await ReadOnly()
+        assert int(dut.ramp_code.value) == increment % 4096
+        elapsed = get_sim_time() - start
+        assert elapsed == increment * RAMP_CODE_CLOCKS * period_steps - period_steps // 2
+
+    await FallingEdge(dut.clk)
+    clock.stop()
+    for _ in range(RAMP_CODE_CLOCKS + 11):
+        await clock_cycle(dut, reset_n=1)
+    assert int(dut.ramp_code.value) == 1
+    await clock_cycle(dut, reset_n=0)
+    assert int(dut.ramp_code.value) == 0
+    for _ in range(RAMP_CODE_CLOCKS - 1):
+        await clock_cycle(dut, reset_n=1)
+        assert int(dut.ramp_code.value) == 0
+    await clock_cycle(dut, reset_n=1)
+    assert int(dut.ramp_code.value) == 1
+
+
+@cocotb.test()
+async def test_project_ramp_source_selection(dut):
+    await reset_project(dut)
+    commands = {
+        4: (511, 0, 0),
+        64: (512, 0, 0),
+        96: (513, 1, 0),
+        335: (0, 1, 1),
+        640: (4095, 0, 0),
+        896: (512, 0, 1),
+        1280: (0, 1, 0),
+    }
+    setups = {cycle - 4: command for cycle, command in commands.items()}
+    captures = {cycle + 2: command for cycle, command in commands.items()}
+    load_high = {edge for cycle in commands for edge in range(cycle, cycle + 4)}
+    code, dwa, ramp = 0, 1, 0
+    bus_command = (code, dwa, ramp)
+    remainder = pointer = pending_count = 0
+    pending_dwa = 1
+
+    for cycle in range(1536):
+        bus_command = setups.get(cycle, bus_command)
+        bus_code, bus_dwa, bus_ramp = bus_command
+        drive_project(dut, bus_code, bus_dwa, load=cycle in load_high, ramp=bus_ramp)
+
+        expected, pointer = select_elements(pending_count, pointer, pending_dwa)
+        actual = await project_edge(dut)
+        assert actual == expected, (cycle, actual, expected)
+
+        # The converter sees the old ramp code and the previously captured mode.
+        selected_code = cycle // RAMP_CODE_CLOCKS if ramp else code
+        pending_count, remainder = modulator_step(selected_code, remainder)
+        pending_dwa = dwa
+        if cycle in captures:
+            code, dwa, ramp = captures[cycle]
+
+    assert await project_edge(dut, reset_n=0) == 0
+
+
+@cocotb.test(skip=GATE_LEVEL)
+async def test_project_filtered_demo_ramp(dut):
+    await reset_project(dut)
+    masks = []
+    for cycle in range(16384):
+        drive_project(dut, code=0, dwa=1, load=4 <= cycle < 8, ramp=1)
+        masks.append(await project_edge(dut))
+
+    ideal_lsb = 3.3 / 4096
+    capacitance = 220e-9
+    tau_first = capacitance * EQUAL_RESISTANCES[0] / len(EQUAL_RESISTANCES)
+    tau_second = capacitance * 2490
+    ideal_state = (0.0, 0.0)
+    filtered = list(filter_masks(masks, EQUAL_RESISTANCES, CONVERSION_SAMPLE_TIME))
+    max_error = 0.0
+    for cycle, actual in enumerate(filtered):
+        expected_code = max(0, cycle - 1) // RAMP_CODE_CLOCKS
+        ideal_state = buffered_filter_step(
+            expected_code * ideal_lsb, ideal_state, CONVERSION_SAMPLE_TIME, tau_first, tau_second
+        )
+        max_error = max(max_error, abs(actual - ideal_state[1]))
+
+    assert max_error < ideal_lsb / 2, max_error
+    observed_rise = filtered[-1] - filtered[-BALANCE_WINDOW - 1]
+    expected_rise = (BALANCE_WINDOW // RAMP_CODE_CLOCKS) * ideal_lsb
+    assert abs(observed_rise - expected_rise) < ideal_lsb
+    dut._log.info(
+        "Modeled filtered ramp rises %.3f mV in %.3f ms, with a maximum error of %.3f mV",
+        observed_rise * 1e3, BALANCE_WINDOW * CONVERSION_SAMPLE_TIME * 1e3, max_error * 1e3,
+    )

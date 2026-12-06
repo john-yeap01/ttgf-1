@@ -46,6 +46,14 @@ module tb ();
   );
 
 `ifndef GL_TEST
+  wire [11:0] ramp_code;
+
+  dac_ramp demo_ramp (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(ramp_code)
+  );
+
   reg capture_load, capture_bus_dwa, capture_bus_ramp;
   reg [11:0] capture_bus_code;
   wire capture_dwa, capture_ramp;

@@ -17,8 +17,10 @@ module tt_um_johnyeap_dac8 (
 );
 
   wire [11:0] code;
+  wire [11:0] ramp_code;
   wire dwa;
-  wire ramp;
+  wire ramp_enabled;
+  wire [11:0] conversion_code = ramp_enabled ? ramp_code : code;
 
   dac_input input_capture (
       .clk(clk),
@@ -29,20 +31,26 @@ module tt_um_johnyeap_dac8 (
       .bus_ramp(uio_in[6]),
       .code(code),
       .dwa(dwa),
-      .ramp(ramp)
+      .ramp(ramp_enabled)
+  );
+
+  dac_ramp demo_ramp (
+      .clk(clk),
+      .rst_n(rst_n),
+      .code(ramp_code)
   );
 
   dac_core conversion_core (
       .clk(clk),
       .rst_n(rst_n),
-      .code(code),
+      .code(conversion_code),
       .dwa(dwa),
       .elements(uo_out)
   );
 
   assign uio_out = 8'd0;
   assign uio_oe  = 8'd0;
-  wire _unused = &{ena, ramp, uio_in[7], 1'b0};
+  wire _unused = &{ena, uio_in[7], 1'b0};
 
 endmodule
 
@@ -80,6 +88,27 @@ module dac_input (
         dwa <= bus_dwa;
         ramp <= bus_ramp;
       end
+    end
+  end
+
+endmodule
+
+module dac_ramp (
+    input  wire        clk,
+    input  wire        rst_n,
+    output reg  [11:0] code
+);
+
+  reg [7:0] divider;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      divider <= 8'd0;
+      code <= 12'd0;
+    end else begin
+      divider <= divider + 8'd1;
+      if (divider == 8'hff)
+        code <= code + 12'd1;
     end
   end
 
